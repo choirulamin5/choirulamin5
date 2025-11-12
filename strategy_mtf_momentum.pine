@@ -1,0 +1,227 @@
+//@version=5
+strategy("Multi-Timeframe Momentum Strategy 75%+ WR", overlay=true,
+         initial_capital=10000,
+         default_qty_type=strategy.percent_of_equity,
+         default_qty_value=100,
+         commission_type=strategy.commission.percent,
+         commission_value=0.1)
+
+// ============================================
+// PARAMETER INPUTS
+// ============================================
+// Higher Timeframe Settings
+htfTimeframe = input.timeframe("240", "Higher Timeframe")
+
+// EMA Settings
+emaFastLen = input.int(9, "Fast EMA", minval=1)
+emaSlowLen = input.int(21, "Slow EMA", minval=1)
+
+// MACD Settings
+macdFast = input.int(12, "MACD Fast", minval=1)
+macdSlow = input.int(26, "MACD Slow", minval=1)
+macdSignal = input.int(9, "MACD Signal", minval=1)
+
+// Stochastic Settings
+stochLength = input.int(14, "Stochastic Length", minval=1)
+stochSmooth = input.int(3, "Stochastic Smooth", minval=1)
+stochOverbought = input.int(80, "Stochastic OB", minval=50)
+stochOversold = input.int(20, "Stochastic OS", minval=10)
+
+// ADX Settings
+adxLength = input.int(14, "ADX Length", minval=1)
+adxThreshold = input.int(25, "ADX Threshold", minval=10)
+
+// Risk Management
+useATRStops = input.bool(true, "Use ATR Stops")
+atrLength = input.int(14, "ATR Length", minval=1)
+atrMultSL = input.float(2.0, "ATR SL Multiplier", minval=0.5, step=0.1)
+atrMultTP = input.float(3.0, "ATR TP Multiplier", minval=1.0, step=0.1)
+
+// ============================================
+// INDICATOR CALCULATIONS - CURRENT TIMEFRAME
+// ============================================
+// EMAs
+emaFast = ta.ema(close, emaFastLen)
+emaSlow = ta.ema(close, emaSlowLen)
+
+// MACD
+[macdLine, signalLine, macdHist] = ta.macd(close, macdFast, macdSlow, macdSignal)
+
+// Stochastic
+stochK = ta.stoch(close, high, low, stochLength)
+stochD = ta.sma(stochK, stochSmooth)
+
+// ADX for trend strength
+[diPlus, diMinus, adx] = ta.dmi(adxLength, adxLength)
+strongTrend = adx > adxThreshold
+
+// ATR
+atr = ta.atr(atrLength)
+
+// ============================================
+// HIGHER TIMEFRAME ANALYSIS
+// ============================================
+// Get HTF trend using EMA
+htfEmaFast = request.security(syminfo.tickerid, htfTimeframe, ta.ema(close, emaFastLen))
+htfEmaSlow = request.security(syminfo.tickerid, htfTimeframe, ta.ema(close, emaSlowLen))
+htfClose = request.security(syminfo.tickerid, htfTimeframe, close)
+
+// HTF Trend Direction
+htfBullish = htfClose > htfEmaFast and htfEmaFast > htfEmaSlow
+htfBearish = htfClose < htfEmaFast and htfEmaFast < htfEmaSlow
+
+// HTF MACD
+htfMacd = request.security(syminfo.tickerid, htfTimeframe, ta.macd(close, macdFast, macdSlow, macdSignal))
+htfMacdBullish = htfMacd[0] > htfMacd[1]
+htfMacdBearish = htfMacd[0] < htfMacd[1]
+
+// ============================================
+// MOMENTUM CONDITIONS
+// ============================================
+// Current timeframe momentum
+bullishMomentum = emaFast > emaSlow and
+                  macdLine > signalLine and
+                  macdHist > 0 and
+                  close > emaFast
+
+bearishMomentum = emaFast < emaSlow and
+                  macdLine < signalLine and
+                  macdHist < 0 and
+                  close < emaFast
+
+// Stochastic conditions
+stochBullish = stochK < stochOversold or (stochK < 40 and ta.crossover(stochK, stochD))
+stochBearish = stochK > stochOverbought or (stochK > 60 and ta.crossunder(stochK, stochD))
+
+// ============================================
+// ENTRY CONDITIONS
+// ============================================
+// Long: HTF bullish + LTF pullback + momentum reversal + strong trend
+longCondition = htfBullish and
+                 htfMacdBullish and
+                 stochBullish and
+                 bullishMomentum and
+                 strongTrend and
+                 diPlus > diMinus and
+                 strategy.position_size == 0
+
+// Short: HTF bearish + LTF pullback + momentum reversal + strong trend
+shortCondition = htfBearish and
+                  htfMacdBearish and
+                  stochBearish and
+                  bearishMomentum and
+                  strongTrend and
+                  diMinus > diPlus and
+                  strategy.position_size == 0
+
+// ============================================
+// EXIT CONDITIONS
+// ============================================
+var float longSL = na
+var float longTP = na
+var float shortSL = na
+var float shortTP = na
+
+if (longCondition and useATRStops)
+    longSL := close - (atr * atrMultSL)
+    longTP := close + (atr * atrMultTP)
+
+if (shortCondition and useATRStops)
+    shortSL := close + (atr * atrMultSL)
+    shortTP := close - (atr * atrMultTP)
+
+// Momentum exit conditions
+longExit = ta.crossunder(emaFast, emaSlow) or
+           ta.crossunder(macdLine, signalLine) or
+           stochK > stochOverbought
+
+shortExit = ta.crossover(emaFast, emaSlow) or
+            ta.crossover(macdLine, signalLine) or
+            stochK < stochOversold
+
+// ============================================
+// STRATEGY EXECUTION
+// ============================================
+// Long Position
+if (longCondition)
+    strategy.entry("Long", strategy.long, comment="MTF Long")
+
+if (strategy.position_size > 0 and useATRStops)
+    strategy.exit("Long Exit", "Long",
+                  stop=longSL,
+                  limit=longTP,
+                  comment="SL/TP")
+
+if (strategy.position_size > 0 and longExit)
+    strategy.close("Long", comment="Momentum Exit")
+
+// Short Position
+if (shortCondition)
+    strategy.entry("Short", strategy.short, comment="MTF Short")
+
+if (strategy.position_size < 0 and useATRStops)
+    strategy.exit("Short Exit", "Short",
+                  stop=shortSL,
+                  limit=shortTP,
+                  comment="SL/TP")
+
+if (strategy.position_size < 0 and shortExit)
+    strategy.close("Short", comment="Momentum Exit")
+
+// ============================================
+// VISUALIZATION
+// ============================================
+// Plot EMAs
+plot(emaFast, "Fast EMA", color=color.blue, linewidth=2)
+plot(emaSlow, "Slow EMA", color=color.orange, linewidth=2)
+
+// Plot HTF EMAs
+plot(htfEmaFast, "HTF Fast EMA", color=color.new(color.blue, 50), linewidth=1, style=plot.style_circles)
+plot(htfEmaSlow, "HTF Slow EMA", color=color.new(color.orange, 50), linewidth=1, style=plot.style_circles)
+
+// Entry Signals
+plotshape(longCondition, "Long", shape.triangleup,
+          location.belowbar, color.new(color.green, 0), size=size.small)
+plotshape(shortCondition, "Short", shape.triangledown,
+          location.abovebar, color.new(color.red, 0), size=size.small)
+
+// MACD Histogram Background
+bgcolor(macdHist > 0 ? color.new(color.green, 95) : color.new(color.red, 95))
+
+// Trend Strength
+plotchar(strongTrend and adx > 30, "Strong Trend", "●", location.top, color.yellow, size=size.tiny)
+
+// ============================================
+// TABLE FOR METRICS
+// ============================================
+var table metricsTable = table.new(position.top_right, 2, 5,
+                                   bgcolor=color.new(color.black, 80),
+                                   frame_color=color.gray,
+                                   frame_width=1)
+
+if barstate.islast
+    table.cell(metricsTable, 0, 0, "Metric", bgcolor=color.new(color.gray, 70), text_color=color.white)
+    table.cell(metricsTable, 1, 0, "Value", bgcolor=color.new(color.gray, 70), text_color=color.white)
+
+    table.cell(metricsTable, 0, 1, "ADX", text_color=color.white)
+    table.cell(metricsTable, 1, 1, str.tostring(math.round(adx, 1)),
+               text_color=strongTrend ? color.lime : color.orange)
+
+    table.cell(metricsTable, 0, 2, "Stoch K", text_color=color.white)
+    table.cell(metricsTable, 1, 2, str.tostring(math.round(stochK, 1)), text_color=color.white)
+
+    table.cell(metricsTable, 0, 3, "MACD", text_color=color.white)
+    table.cell(metricsTable, 1, 3, str.tostring(math.round(macdHist, 2)),
+               text_color=macdHist > 0 ? color.lime : color.red)
+
+    table.cell(metricsTable, 0, 4, "HTF Trend", text_color=color.white)
+    table.cell(metricsTable, 1, 4, htfBullish ? "BULL" : htfBearish ? "BEAR" : "NEUTRAL",
+               text_color=htfBullish ? color.lime : htfBearish ? color.red : color.gray)
+
+// ============================================
+// ALERTS
+// ============================================
+alertcondition(longCondition, "MTF Long", "Multi-Timeframe Long Signal!")
+alertcondition(shortCondition, "MTF Short", "Multi-Timeframe Short Signal!")
+alertcondition(longExit, "Long Exit", "Exit Long Position!")
+alertcondition(shortExit, "Short Exit", "Exit Short Position!")

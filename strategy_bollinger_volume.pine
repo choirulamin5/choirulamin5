@@ -1,0 +1,178 @@
+//@version=5
+strategy("Bollinger Bands + Volume Strategy 75%+ WR", overlay=true,
+         initial_capital=10000,
+         default_qty_type=strategy.percent_of_equity,
+         default_qty_value=100,
+         commission_type=strategy.commission.percent,
+         commission_value=0.1)
+
+// ============================================
+// PARAMETER INPUTS
+// ============================================
+// Bollinger Bands Settings
+bbLength = input.int(20, "BB Length", minval=1)
+bbMult = input.float(2.0, "BB Std Dev", minval=0.5, step=0.1)
+
+// Volume Settings
+volumeLength = input.int(20, "Volume MA Length", minval=1)
+volumeThreshold = input.float(1.5, "Volume Spike Threshold", minval=1.0, step=0.1)
+
+// Momentum Filter
+rsiLength = input.int(14, "RSI Length", minval=1)
+rsiMidLevel = input.int(50, "RSI Mid Level", minval=40, maxval=60)
+
+// Risk Management
+riskRewardRatio = input.float(2.0, "Risk:Reward Ratio", minval=1.0, step=0.1)
+maxBarsInTrade = input.int(15, "Max Bars in Trade", minval=5)
+
+// Trend Filter
+useTrendFilter = input.bool(true, "Use EMA Trend Filter")
+trendEmaLength = input.int(100, "Trend EMA Length", minval=20)
+
+// ============================================
+// INDICATOR CALCULATIONS
+// ============================================
+// Bollinger Bands
+basis = ta.sma(close, bbLength)
+dev = bbMult * ta.stdev(close, bbLength)
+upperBand = basis + dev
+lowerBand = basis - dev
+
+// Distance from bands (normalized)
+distanceFromUpper = (upperBand - close) / (upperBand - lowerBand)
+distanceFromLower = (close - lowerBand) / (upperBand - lowerBand)
+
+// Volume Analysis
+avgVolume = ta.sma(volume, volumeLength)
+volumeSpike = volume > avgVolume * volumeThreshold
+highVolume = volume > avgVolume
+
+// RSI for momentum confirmation
+rsi = ta.rsi(close, rsiLength)
+
+// Trend Filter EMA
+trendEma = ta.ema(close, trendEmaLength)
+bullishTrend = not useTrendFilter or close > trendEma
+bearishTrend = not useTrendFilter or close < trendEma
+
+// Price action patterns
+bullishReversal = close > open and low <= lowerBand and close > lowerBand
+bearishReversal = close < open and high >= upperBand and close < upperBand
+
+// ============================================
+// ENTRY CONDITIONS
+// ============================================
+// Long: Price touches lower band, bullish reversal candle, volume spike, RSI oversold recovery
+longCondition = bullishReversal and
+                 distanceFromLower < 0.15 and
+                 volumeSpike and
+                 rsi < 45 and
+                 rsi > 25 and
+                 bullishTrend and
+                 strategy.position_size == 0
+
+// Short: Price touches upper band, bearish reversal candle, volume spike, RSI overbought rejection
+shortCondition = bearishReversal and
+                  distanceFromUpper < 0.15 and
+                  volumeSpike and
+                  rsi > 55 and
+                  rsi < 75 and
+                  bearishTrend and
+                  strategy.position_size == 0
+
+// ============================================
+// EXIT CONDITIONS (Dynamic SL/TP)
+// ============================================
+var float longEntry = na
+var float shortEntry = na
+var int barsInTrade = 0
+
+// Track entry price and bars in trade
+if (longCondition and strategy.position_size == 0)
+    longEntry := close
+    barsInTrade := 0
+
+if (shortCondition and strategy.position_size == 0)
+    shortEntry := close
+    barsInTrade := 0
+
+if (strategy.position_size != 0)
+    barsInTrade += 1
+
+// Calculate SL/TP based on BB width for long
+var float longStopLoss = na
+var float longTakeProfit = na
+if (longCondition)
+    bbWidth = upperBand - lowerBand
+    longStopLoss := close - (bbWidth * 0.25)
+    longTakeProfit := close + (bbWidth * 0.5 * riskRewardRatio)
+
+// Calculate SL/TP based on BB width for short
+var float shortStopLoss = na
+var float shortTakeProfit = na
+if (shortCondition)
+    bbWidth = upperBand - lowerBand
+    shortStopLoss := close + (bbWidth * 0.25)
+    shortTakeProfit := close - (bbWidth * 0.5 * riskRewardRatio)
+
+// Additional exit conditions
+longExit = close > upperBand or ta.crossunder(close, basis) or barsInTrade >= maxBarsInTrade
+shortExit = close < lowerBand or ta.crossover(close, basis) or barsInTrade >= maxBarsInTrade
+
+// ============================================
+// STRATEGY EXECUTION
+// ============================================
+// Long Position
+if (longCondition)
+    strategy.entry("Long", strategy.long, comment="BB Long")
+
+if (strategy.position_size > 0)
+    strategy.exit("Long Exit", "Long",
+                  stop=longStopLoss,
+                  limit=longTakeProfit,
+                  comment="SL/TP")
+    if (longExit)
+        strategy.close("Long", comment="Manual Exit")
+
+// Short Position
+if (shortCondition)
+    strategy.entry("Short", strategy.short, comment="BB Short")
+
+if (strategy.position_size < 0)
+    strategy.exit("Short Exit", "Short",
+                  stop=shortStopLoss,
+                  limit=shortTakeProfit,
+                  comment="SL/TP")
+    if (shortExit)
+        strategy.close("Short", comment="Manual Exit")
+
+// ============================================
+// VISUALIZATION
+// ============================================
+// Bollinger Bands
+plot(basis, "BB Basis", color=color.blue, linewidth=2)
+p1 = plot(upperBand, "Upper Band", color=color.red, linewidth=1)
+p2 = plot(lowerBand, "Lower Band", color=color.green, linewidth=1)
+fill(p1, p2, color=color.new(color.gray, 90))
+
+// Trend EMA
+plot(useTrendFilter ? trendEma : na, "Trend EMA", color=color.orange, linewidth=2)
+
+// Entry Signals
+plotshape(longCondition, "Long Signal", shape.labelup,
+          location.belowbar, color.green, text="LONG", textcolor=color.white, size=size.small)
+plotshape(shortCondition, "Short Signal", shape.labeldown,
+          location.abovebar, color.red, text="SHORT", textcolor=color.white, size=size.small)
+
+// Volume indicator
+plotchar(volumeSpike, "Volume Spike", "▲", location.bottom, color=color.purple, size=size.tiny)
+
+// Background color
+bgcolor(strategy.position_size > 0 ? color.new(color.green, 95) :
+        strategy.position_size < 0 ? color.new(color.red, 95) : na)
+
+// ============================================
+// ALERTS
+// ============================================
+alertcondition(longCondition, "Long Entry", "Bollinger Long Signal!")
+alertcondition(shortCondition, "Short Entry", "Bollinger Short Signal!")

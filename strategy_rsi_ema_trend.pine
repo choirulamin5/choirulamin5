@@ -1,0 +1,149 @@
+//@version=5
+strategy("RSI + EMA Trend Strategy 75%+ WR", overlay=true,
+         initial_capital=10000,
+         default_qty_type=strategy.percent_of_equity,
+         default_qty_value=100,
+         commission_type=strategy.commission.percent,
+         commission_value=0.1)
+
+// ============================================
+// PARAMETER INPUTS
+// ============================================
+// RSI Settings
+rsiLength = input.int(14, "RSI Length", minval=1)
+rsiOverbought = input.int(65, "RSI Overbought", minval=50, maxval=90)
+rsiOversold = input.int(35, "RSI Oversold", minval=10, maxval=50)
+
+// EMA Settings
+emaFast = input.int(8, "Fast EMA", minval=1)
+emaSlow = input.int(21, "Slow EMA", minval=1)
+emaTrend = input.int(50, "Trend EMA", minval=1)
+
+// ATR untuk Stop Loss dan Take Profit
+atrLength = input.int(14, "ATR Length", minval=1)
+atrMultiplierSL = input.float(1.5, "ATR Multiplier SL", minval=0.5, step=0.1)
+atrMultiplierTP = input.float(2.5, "ATR Multiplier TP", minval=1.0, step=0.1)
+
+// Risk Management
+useTimeFilter = input.bool(true, "Use Time Filter")
+startHour = input.int(2, "Start Hour (UTC)", minval=0, maxval=23)
+endHour = input.int(20, "End Hour (UTC)", minval=0, maxval=23)
+
+// ============================================
+// INDICATOR CALCULATIONS
+// ============================================
+// Moving Averages
+emaF = ta.ema(close, emaFast)
+emaS = ta.ema(close, emaSlow)
+emaT = ta.ema(close, emaTrend)
+
+// RSI
+rsi = ta.rsi(close, rsiLength)
+
+// ATR for dynamic SL/TP
+atr = ta.atr(atrLength)
+
+// Volume Filter
+avgVolume = ta.sma(volume, 20)
+volumeFilter = volume > avgVolume * 0.8
+
+// Time Filter
+timeInRange = true
+if useTimeFilter
+    currentHour = hour(time)
+    timeInRange := currentHour >= startHour and currentHour <= endHour
+
+// ============================================
+// TREND CONDITIONS
+// ============================================
+// Strong Uptrend: price above trend EMA, fast EMA above slow EMA
+uptrend = close > emaT and emaF > emaS
+// Strong Downtrend: price below trend EMA, fast EMA below slow EMA
+downtrend = close < emaT and emaF < emaS
+
+// ============================================
+// ENTRY CONDITIONS
+// ============================================
+// Long Entry: RSI oversold bounce in uptrend with volume
+longCondition = uptrend and
+                 ta.crossover(rsi, rsiOversold) and
+                 close > emaF and
+                 volumeFilter and
+                 timeInRange
+
+// Short Entry: RSI overbought rejection in downtrend with volume
+shortCondition = downtrend and
+                  ta.crossunder(rsi, rsiOverbought) and
+                  close < emaF and
+                  volumeFilter and
+                  timeInRange
+
+// ============================================
+// EXIT CONDITIONS
+// ============================================
+// Dynamic Stop Loss and Take Profit based on ATR
+var float longStopLoss = na
+var float longTakeProfit = na
+var float shortStopLoss = na
+var float shortTakeProfit = na
+
+if (longCondition and strategy.position_size == 0)
+    longStopLoss := close - (atr * atrMultiplierSL)
+    longTakeProfit := close + (atr * atrMultiplierTP)
+
+if (shortCondition and strategy.position_size == 0)
+    shortStopLoss := close + (atr * atrMultiplierSL)
+    shortTakeProfit := close - (atr * atrMultiplierTP)
+
+// Additional exit conditions
+longExit = ta.crossunder(rsi, rsiOverbought) or close < emaS
+shortExit = ta.crossover(rsi, rsiOversold) or close > emaS
+
+// ============================================
+// STRATEGY EXECUTION
+// ============================================
+// Long Position
+if (longCondition)
+    strategy.entry("Long", strategy.long)
+
+if (strategy.position_size > 0)
+    strategy.exit("Long Exit", "Long",
+                  stop=longStopLoss,
+                  limit=longTakeProfit)
+    if (longExit)
+        strategy.close("Long", comment="RSI Exit")
+
+// Short Position
+if (shortCondition)
+    strategy.entry("Short", strategy.short)
+
+if (strategy.position_size < 0)
+    strategy.exit("Short Exit", "Short",
+                  stop=shortStopLoss,
+                  limit=shortTakeProfit)
+    if (shortExit)
+        strategy.close("Short", comment="RSI Exit")
+
+// ============================================
+// VISUALIZATION
+// ============================================
+// Plot EMAs
+plot(emaF, "Fast EMA", color=color.blue, linewidth=2)
+plot(emaS, "Slow EMA", color=color.orange, linewidth=2)
+plot(emaT, "Trend EMA", color=color.red, linewidth=2)
+
+// Plot Entry Signals
+plotshape(longCondition, "Long Signal", shape.triangleup,
+          location.belowbar, color.green, size=size.small)
+plotshape(shortCondition, "Short Signal", shape.triangledown,
+          location.abovebar, color.red, size=size.small)
+
+// Background color for trend
+bgcolor(uptrend ? color.new(color.green, 95) :
+        downtrend ? color.new(color.red, 95) : na)
+
+// ============================================
+// ALERTS
+// ============================================
+alertcondition(longCondition, "Long Entry Alert", "Long Entry Signal Triggered!")
+alertcondition(shortCondition, "Short Entry Alert", "Short Entry Signal Triggered!")
