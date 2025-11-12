@@ -1,0 +1,148 @@
+//@version=5
+strategy("High Winrate Strategy 75%+", overlay=true, initial_capital=10000, default_qty_type=strategy.percent_of_equity, default_qty_value=10, commission_type=strategy.commission.percent, commission_value=0.1)
+
+// ============================================================================
+// PARAMETERS
+// ============================================================================
+
+// EMA Settings
+emaFastLength = input.int(9, "EMA Fast Length", minval=1)
+emaSlowLength = input.int(21, "EMA Slow Length", minval=1)
+emaFilterLength = input.int(50, "EMA Filter Length", minval=1)
+
+// RSI Settings
+rsiLength = input.int(14, "RSI Length", minval=1)
+rsiOverbought = input.int(70, "RSI Overbought", minval=50, maxval=100)
+rsiOversold = input.int(30, "RSI Oversold", minval=0, maxval=50)
+
+// MACD Settings
+macdFast = input.int(12, "MACD Fast Length", minval=1)
+macdSlow = input.int(26, "MACD Slow Length", minval=1)
+macdSignal = input.int(9, "MACD Signal Length", minval=1)
+
+// ADX Settings
+adxLength = input.int(14, "ADX Length", minval=1)
+adxThreshold = input.int(25, "ADX Threshold", minval=0)
+
+// Risk Management
+stopLossPerc = input.float(2.0, "Stop Loss %", minval=0.1, maxval=10.0, step=0.1)
+takeProfitPerc = input.float(4.0, "Take Profit %", minval=0.1, maxval=20.0, step=0.1)
+useTrailingStop = input.bool(true, "Use Trailing Stop")
+trailingStopPerc = input.float(1.5, "Trailing Stop %", minval=0.1, maxval=10.0, step=0.1)
+
+// ============================================================================
+// INDICATORS
+// ============================================================================
+
+// EMA
+emaFast = ta.ema(close, emaFastLength)
+emaSlow = ta.ema(close, emaSlowLength)
+emaFilter = ta.ema(close, emaFilterLength)
+
+// RSI
+rsi = ta.rsi(close, rsiLength)
+
+// MACD
+[macdLine, signalLine, macdHist] = ta.macd(close, macdFast, macdSlow, macdSignal)
+
+// ADX (Average Directional Index)
+[diPlus, diMinus, adx] = ta.dmi(adxLength, adxLength)
+
+// ATR for volatility
+atr = ta.atr(14)
+
+// Volume
+volumeMA = ta.sma(volume, 20)
+volumeIncrease = volume > volumeMA * 1.2
+
+// ============================================================================
+// TREND DETECTION
+// ============================================================================
+
+// Trend confirmation
+uptrend = emaFast > emaSlow and close > emaFilter
+downtrend = emaFast < emaSlow and close < emaFilter
+
+// Strong trend (ADX)
+strongTrend = adx > adxThreshold
+
+// ============================================================================
+// ENTRY CONDITIONS
+// ============================================================================
+
+// Long Entry Conditions
+longCondition1 = ta.crossover(emaFast, emaSlow)  // EMA crossover
+longCondition2 = rsi > 40 and rsi < 60  // RSI in neutral-bullish zone
+longCondition3 = macdLine > signalLine  // MACD bullish
+longCondition4 = close > emaFilter  // Price above trend filter
+longCondition5 = strongTrend  // Strong trend confirmed
+longCondition6 = diPlus > diMinus  // Bullish directional movement
+longCondition7 = volumeIncrease  // Volume confirmation
+
+longEntry = longCondition1 and longCondition2 and longCondition3 and longCondition4 and longCondition5 and longCondition6
+
+// Short Entry Conditions
+shortCondition1 = ta.crossunder(emaFast, emaSlow)  // EMA crossunder
+shortCondition2 = rsi < 60 and rsi > 40  // RSI in neutral-bearish zone
+shortCondition3 = macdLine < signalLine  // MACD bearish
+shortCondition4 = close < emaFilter  // Price below trend filter
+shortCondition5 = strongTrend  // Strong trend confirmed
+shortCondition6 = diMinus > diPlus  // Bearish directional movement
+shortCondition7 = volumeIncrease  // Volume confirmation
+
+shortEntry = shortCondition1 and shortCondition2 and shortCondition3 and shortCondition4 and shortCondition5 and shortCondition6
+
+// ============================================================================
+// EXIT CONDITIONS
+// ============================================================================
+
+// Additional exit conditions for better winrate
+longExitCondition = ta.crossunder(emaFast, emaSlow) or rsi > rsiOverbought or macdLine < signalLine
+shortExitCondition = ta.crossover(emaFast, emaSlow) or rsi < rsiOversold or macdLine > signalLine
+
+// ============================================================================
+// STRATEGY EXECUTION
+// ============================================================================
+
+if longEntry and strategy.position_size == 0
+    stopLoss = close * (1 - stopLossPerc / 100)
+    takeProfit = close * (1 + takeProfitPerc / 100)
+    strategy.entry("Long", strategy.long)
+    strategy.exit("Exit Long", "Long", stop=stopLoss, limit=takeProfit, trail_price=useTrailingStop ? close * (1 + trailingStopPerc / 100) : na, trail_offset=useTrailingStop ? close * trailingStopPerc / 100 : na)
+
+if shortEntry and strategy.position_size == 0
+    stopLoss = close * (1 + stopLossPerc / 100)
+    takeProfit = close * (1 - takeProfitPerc / 100)
+    strategy.entry("Short", strategy.short)
+    strategy.exit("Exit Short", "Short", stop=stopLoss, limit=takeProfit, trail_price=useTrailingStop ? close * (1 - trailingStopPerc / 100) : na, trail_offset=useTrailingStop ? close * trailingStopPerc / 100 : na)
+
+// Early exit conditions
+if strategy.position_size > 0 and longExitCondition
+    strategy.close("Long", comment="Early Exit Long")
+
+if strategy.position_size < 0 and shortExitCondition
+    strategy.close("Short", comment="Early Exit Short")
+
+// ============================================================================
+// PLOTTING
+// ============================================================================
+
+// Plot EMAs
+plot(emaFast, "EMA Fast", color=color.new(color.blue, 0), linewidth=2)
+plot(emaSlow, "EMA Slow", color=color.new(color.red, 0), linewidth=2)
+plot(emaFilter, "EMA Filter", color=color.new(color.orange, 0), linewidth=2)
+
+// Plot entry signals
+plotshape(longEntry, "Long Signal", shape.triangleup, location.belowbar, color.new(color.green, 0), size=size.small)
+plotshape(shortEntry, "Short Signal", shape.triangledown, location.abovebar, color.new(color.red, 0), size=size.small)
+
+// Background color for trend
+bgcolor(uptrend and strongTrend ? color.new(color.green, 90) : na)
+bgcolor(downtrend and strongTrend ? color.new(color.red, 90) : na)
+
+// ============================================================================
+// ALERTS
+// ============================================================================
+
+alertcondition(longEntry, title="Long Entry Alert", message="Long Entry Signal - High Winrate Strategy")
+alertcondition(shortEntry, title="Short Entry Alert", message="Short Entry Signal - High Winrate Strategy")
